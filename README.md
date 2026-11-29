@@ -32,7 +32,6 @@ Not working or limited:
 | Fingerprint reader | works with `fprintd`; in Plasma Mobile also screen unlock and setup in the settings (`goodix-fp-overlay`); not in Phosh, no login with a finger |
 | Fast charging (Warp) and wireless charging | not done; charging is 5 V, up to 2 A into the battery |
 | NFC | reading tags only; writing and card emulation are untested |
-| Charging | the phone does not sleep while charging, see [`docs/charging.md`](docs/charging.md) |
 | External display | sound over the monitor breaks after system sleep, see [`docs/displayport.md`](docs/displayport.md) |
 
 Tested on IN2023 phones (EU) with the Samsung AMS678UW01 panel. With another panel the
