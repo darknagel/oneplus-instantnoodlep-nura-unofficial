@@ -256,7 +256,9 @@ kernel package, so a new one has to be made on top of the last one; package numb
   (custom vocproc topologies and calibration, echo cancellation in calls), 0109 adds
   kernel 0243 (SMEM item 128 for the sensor DSP), 0110 adds kernel 0244 (telephoto phase
   detection data in the full mode), 0111 libcamera 0017 with the tuning (phase detection
-  autofocus on the ultra wide and telephoto cameras).
+  autofocus on the ultra wide and telephoto cameras), 0112 updates ModemManager to
+  git20261117 with a 9999 version prefix, so that Alpine's newer package does not replace
+  the fork.
   Package numbers 0050, 0051, 0053, 0062–0065 and 0070–0074 and kernel numbers 0105–0113,
   0151 and 0164 are unused.
 - `modem/` – setup script and small services for the SDX55 modem and GPS.
