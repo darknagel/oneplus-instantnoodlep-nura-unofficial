@@ -49,6 +49,7 @@
 | Autofocus on main and ultrawide camera (AK7377 actuators with the AK7375 driver) | works, see known issues | kernel 0045, pmaports 0023, libcamera 0007 |
 | Magnetometer MMC5603: the SLPI firmware reads SMEM item 130 with 2 chips per sensor type, the driver wrote 3 | works | kernel 0046–0047, pmaports 0024 |
 | SMEM item 130 layout per SLPI build: same version string, but older builds read 2 chips per sensor type (stride 0x174, algorithms at 0x1000), newer ones 3 (0x22c, 0x17e8). The phone now runs its own SLPI, so the driver keeps the layout of an item the bootloader created and otherwise creates the 3-chip one | works | kernel 0061–0062, pmaports 0031 |
+| SLPI crash loop when SMEM item 128 is missing: the OnePlus SLPI firmware writes sensor events ("sensor feedback") to it and aborts at start without it (`qurt_qdi_handle_invoke failed! smem_type=128`); the remoteproc recovery then restarted it over and over until rpmh timed out. Some bootloaders allocate the item, the downstream kernel only from 5.10 on; the sensor devinfo driver now creates it (109 events of 24 bytes) when it is missing | the SLPI runs; on phones whose bootloader allocates the item nothing changes | kernel 0243, pmaports 0109 |
 | Focus actuators: the first CCI transfer after power up can time out, which left the ultrawide lens disabled until the next boot, and the first position write after standby release was sometimes NACKed | works | kernel 0048, pmaports 0025 |
 | Front camera missing at some boots: the telephoto actuator used the camera I2C bus without the 1.8 V pull-up supply (L7F), the CCI timed out and reset both masters during the front camera probe | works | kernel 0050–0051, pmaports 0027 |
 | Compass heading: rotv needs fmv, which needs mag_cal and gyro_cal, which need the software motion detector that OnePlus switches off on SM8250 (`kona_amd_sw_disabled.json`) | works | `sensors/setup-sensors.sh` |
@@ -251,7 +252,8 @@ kernel package, so a new one has to be made on top of the last one; package numb
   (Wake-on-WLAN without a crash), 0105 changes ModemManager (no abort when the modem is
   recreated), 0106 adds kernel 0235–0240 (wake by Wake-on-WLAN), 0107 changes
   NetworkManager (Wi-Fi kept over sleep with Wake-on-WLAN), 0108 adds kernel 0241–0242
-  (custom vocproc topologies and calibration, echo cancellation in calls).
+  (custom vocproc topologies and calibration, echo cancellation in calls), 0109 adds
+  kernel 0243 (SMEM item 128 for the sensor DSP).
   Package numbers 0050, 0051, 0053, 0062–0065 and 0070–0074 and kernel numbers 0105–0113,
   0151 and 0164 are unused.
 - `modem/` – setup script and small services for the SDX55 modem and GPS.

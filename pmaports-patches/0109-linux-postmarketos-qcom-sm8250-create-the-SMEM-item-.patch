@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Timo <darknagel@proton.me>
+Date: Sun, 29 Nov 2026 22:26:40 +0100
+Subject: [PATCH] linux-postmarketos-qcom-sm8250: create the SMEM item the
+ sensor DSP needs
+
+Kernel 0243: when the bootloader did not allocate SMEM item 128 (sensor
+feedback), the SLPI firmware aborted right after start and the remoteproc
+recovery restarted it over and over. oneplus-sensor-devinfo now creates
+the item when it is missing.
+---
+ ...-sensor-devinfo-create-the-sensor-fe.patch | 56 +++++++++++++++++++
+ .../linux-postmarketos-qcom-sm8250/APKBUILD   |  4 +-
+ 2 files changed, 59 insertions(+), 1 deletion(-)
+ create mode 100644 device/testing/linux-postmarketos-qcom-sm8250/0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch
+
+diff --git a/device/testing/linux-postmarketos-qcom-sm8250/0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch b/device/testing/linux-postmarketos-qcom-sm8250/0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch
+new file mode 100644
+index 0000000000..aa2c649cf8
+--- /dev/null
++++ b/device/testing/linux-postmarketos-qcom-sm8250/0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch
+@@ -0,0 +1,56 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Timo <1788603+darknagel@users.noreply.github.com>
++Date: Sun, 29 Nov 2026 22:20:18 +0100
++Subject: [PATCH] soc: qcom: oneplus-sensor-devinfo: create the sensor feedback
++ SMEM item
++
++The OnePlus SLPI firmware also writes sensor events to SMEM item 128,
++which the downstream sensor_feedback driver reads. When the item is
++missing the firmware aborts right after start ("qurt_qdi_handle_invoke
++failed! smem_type=128") and the remoteproc recovery restarts it over and
++over. Some bootloaders allocate the item, the downstream kernel only
++does so from 5.10 on. Create it, 109 events of 24 bytes as downstream,
++when it is missing.
++---
++ drivers/soc/qcom/oneplus-sensor-devinfo.c | 18 ++++++++++++++++++
++ 1 file changed, 18 insertions(+)
++ mode change 100755 => 100644 drivers/soc/qcom/oneplus-sensor-devinfo.c
++
++diff --git a/drivers/soc/qcom/oneplus-sensor-devinfo.c b/drivers/soc/qcom/oneplus-sensor-devinfo.c
++old mode 100755
++new mode 100644
++index 76732a471c..5caee1b427
++--- a/drivers/soc/qcom/oneplus-sensor-devinfo.c
+++++ b/drivers/soc/qcom/oneplus-sensor-devinfo.c
++@@ -22,6 +22,15 @@
++ 
++ #define SMEM_SENSOR		130
++ 
+++/*
+++ * The SLPI firmware also reports sensor events to SMEM item 128 (downstream
+++ * sensor_feedback: 109 events of 24 bytes) and crashes at start when the item
+++ * is missing. Some bootloaders allocate it, the downstream kernel does on
+++ * newer kernels; create it when it is missing.
+++ */
+++#define SMEM_SENSOR_FEEDBACK		128
+++#define SMEM_SENSOR_FEEDBACK_SIZE	(109 * 24)
+++
++ #define REG_NUM			10
++ #define PARAMETER_NUM		25
++ #define FEATURE_NUM		10
++@@ -339,6 +348,15 @@ static int oneplus_sensor_devinfo_probe(struct platform_device *pdev)
++ 		return dev_err_probe(dev, -EINVAL,
++ 				     "invalid sources-per-sensor %u\n", n_sources);
++ 
+++	ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_SENSOR_FEEDBACK,
+++			      SMEM_SENSOR_FEEDBACK_SIZE);
+++	if (ret == -EPROBE_DEFER)
+++		return ret;
+++	if (!ret)
+++		dev_info(dev, "created the sensor feedback SMEM item\n");
+++	else if (ret != -EEXIST)
+++		dev_warn(dev, "failed to create the sensor feedback SMEM item: %d\n", ret);
+++
++ 	di.info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, &size);
++ 	if (PTR_ERR(di.info) == -ENOENT) {
++ 		ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_SENSOR,
+diff --git a/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD b/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD
+index 0ba1e8f768..d5576c30a4 100644
+--- a/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD
++++ b/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD
+@@ -5,7 +5,7 @@ maintainer="Jianhua Lu <lujianhua000@gmail.com>"
+ _flavor="postmarketos-qcom-sm8250"
+ pkgname=linux-$_flavor
+ pkgver=7.2.0_git20261010
+-pkgrel=111
++pkgrel=112
+ pkgdesc="Mainline kernel fork for SM8250"
+ arch="aarch64"
+ _carch="arm64"
+@@ -270,6 +270,7 @@ source="
+ 	0240-PCI-qcom-keep-the-interconnect-votes-for-an-endpoint.patch
+ 	0241-ASoC-qcom-q6core-register-custom-topologies-from-a-f.patch
+ 	0242-ASoC-qcom-q6cvp-CVD-2.2-vocproc-setup-and-calibratio.patch
++	0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch
+ "
+ builddir="$srcdir/linux-$_tag"
+ 
+@@ -547,4 +548,5 @@ c1c872fda7cf56db8e172b09f26deb95e1373efe0af2fd4e79b294f774ed8c7226f46916b290e313
+ ffe99374cf54d4563fd0a8ebbd3c1baeb6fd6d80cfcdc84bb8bb2d50b4c3bef4a5e67e5ba9c7872c437d46fbebff43e8c6736e7dad296da7c2a9183b7ce50fec  0240-PCI-qcom-keep-the-interconnect-votes-for-an-endpoint.patch
+ 78ac3b44995c1250edd7b65a5513e1d4d76100a989ae06557e7d0bde87406dcbf449bf6b53d436c01800f52028ee2dd1ed4d696033ad47531a47823f98b34333  0241-ASoC-qcom-q6core-register-custom-topologies-from-a-f.patch
+ 0e9398ec73075f9d9372b71df7422e9dc25755d68e3f2a1ae943a264a6dd5cff41736877a3454c5ff9c321160c412f267a375d6240b407de7726c2ac2f6695ae  0242-ASoC-qcom-q6cvp-CVD-2.2-vocproc-setup-and-calibratio.patch
++cf05f0e921e37633837dfed6aa7abe70c949192a0a169b44bdb90eceffe190f2d8fe7ef9c91e5976617939685bbccd06d083108737fecd606ce7d0fbf69a603f  0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch
+ "
