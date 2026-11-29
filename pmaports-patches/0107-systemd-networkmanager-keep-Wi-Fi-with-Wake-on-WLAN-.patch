@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Timo <darknagel@proton.me>
+From: Timo <1788603+darknagel@users.noreply.github.com>
 Date: Tue, 24 Nov 2026 20:58:07 +0100
 Subject: [PATCH] systemd/networkmanager: keep Wi-Fi with Wake-on-WLAN over
  system sleep
