@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Timo <1788603+darknagel@users.noreply.github.com>
+From: Timo <darknagel@proton.me>
 Date: Thu, 19 Nov 2026 16:28:07 +0100
 Subject: [PATCH] linux-postmarketos-qcom-sm8250: detect the charger without a
  USB-C attach

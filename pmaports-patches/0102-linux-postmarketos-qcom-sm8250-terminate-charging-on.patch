@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Timo <1788603+darknagel@users.noreply.github.com>
+From: Timo <darknagel@proton.me>
 Date: Sun, 22 Nov 2026 17:58:26 +0100
 Subject: [PATCH] linux-postmarketos-qcom-sm8250: terminate charging on the
  analog current sense

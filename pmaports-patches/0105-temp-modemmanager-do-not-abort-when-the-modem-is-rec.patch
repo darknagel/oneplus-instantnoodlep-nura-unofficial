@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Timo <1788603+darknagel@users.noreply.github.com>
+From: Timo <darknagel@proton.me>
 Date: Tue, 24 Nov 2026 09:35:01 +0100
 Subject: [PATCH] temp/modemmanager: do not abort when the modem is recreated
 
