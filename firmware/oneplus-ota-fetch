@@ -27,10 +27,12 @@ import json
 import lzma
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 DATA_FILE = '/usr/local/share/oneplus-ota-fetch/oneplus-ota-fetch.json'
@@ -54,6 +56,21 @@ WORK_DIR = '/var/tmp'
 
 def log(msg):
     print('oneplus-ota-fetch: ' + msg, flush=True)
+
+
+def wait_for_network(timeout=120):
+    """network-online.target is reached as soon as USB networking is up, long
+    before Wi-Fi or mobile data: wait until the OTA server's name resolves."""
+    host = OTA_URL.split('/')[2]
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            socket.getaddrinfo(host, 443)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('no internet connection')
+            time.sleep(3)
 
 
 def get(start, length):
@@ -200,6 +217,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=WORK_DIR, prefix='oneplus-ota.') as tmp:
         files = os.path.join(tmp, 'files')
         odm = os.path.join(tmp, 'odm.img')
+        wait_for_network()
         log('downloading parts of the official OxygenOS 13 OTA')
         fetch_partition(data, 'odm', odm)
         odm_files = data['partitions']['odm']['files']
