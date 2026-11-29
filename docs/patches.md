@@ -92,6 +92,7 @@
 | White balance: the AWB uses the pixels that look nearly grey with the current gains, so large coloured areas no longer tint the picture; gains below 1.0 allowed (`minGain`), which removes the red cast of the colour filter camera; colour matrices of the stock tuning for the front camera, where the nearly grey pixels count only half (`greyWeight` 0.5): it mostly sees display light | works | libcamera 0011–0012, pmaports 0068 |
 | Phase detection autofocus on the main camera: in the 4000×3000 mode the IMX689 sends its phase detection pixels as a second CSI-2 stream (virtual channel 1, data type 0x30, 2000×1500); the CSID passes it to its second RDI (module parameters `rdi_vc` and `rdi_dt`), and stopping one RDI no longer resets the whole VFE. libcamera captures that stream, measures the shift between the left and right pixels of its even lines in the area of the sharpness measure and jumps the lens there, then fits the sharpness peak from two fine steps | works, time to focus 1.7 → 1.0 s; only in the 4000×3000 mode at 30 fps, the 60 fps preview mode has no phase data | kernel 0168, libcamera 0013–0015, pmaports 0081–0082, `system/qcom-camss-pdaf.conf` |
 | Main camera preview in the mode with phase detection: libcamera picks the 4000×3000 mode for processed streams of the main camera, so previews get the faster autofocus at 30 fps instead of 60; `LIBCAMERA_SIMPLE_PDAF=0` keeps the 2000×1500 mode. In the binned mode the sensor stops sending images when its phase detection output (register 0x3005) is on | works | libcamera 0016, pmaports 0084 |
+| Phase detection autofocus on the ultra wide and telephoto cameras: the IMX586 sends its phase detection pixels in the 4000×3000 mode as a 992×1488 stream on virtual channel 0, data type 0x34, left and right pixels in alternating columns; the S5K3M5 as a 520×768 stream on virtual channel 1, data type 0x30 (520×592 in the 2104×1184 mode), in blocks of eight lines with the left pixels on lines 0, 3, 5, 6 and the right ones on 1, 2, 4, 7 (layout from the stock sensor module). The S5K3M5 driver had the phase detection output off in the full mode. The CSID passes the ultra wide stream to its third RDI | ultra wide: one phase step to focus, about 1 s; telephoto: used only with a clean signal (good light), otherwise contrast | kernel 0244, libcamera 0017, pmaports 0110–0111, `system/qcom-camss-pdaf.conf` |
 | All cameras missing now and then after boot: the first CCI transfer to a sensor timed out (seen with the front camera and with the ultrawide), its probe failed and CAMSS, which waits for all five sensors, registered none; the CCI driver now runs a transfer that timed out again, and the IMX471 driver powers the sensor up again and retries | works | kernel 0169–0170, pmaports 0083, 0085 |
 
 Kernel patch 0013 is a generic CAMSS fix, not specific to this phone: on SM8250 the
@@ -253,7 +254,9 @@ kernel package, so a new one has to be made on top of the last one; package numb
   recreated), 0106 adds kernel 0235–0240 (wake by Wake-on-WLAN), 0107 changes
   NetworkManager (Wi-Fi kept over sleep with Wake-on-WLAN), 0108 adds kernel 0241–0242
   (custom vocproc topologies and calibration, echo cancellation in calls), 0109 adds
-  kernel 0243 (SMEM item 128 for the sensor DSP).
+  kernel 0243 (SMEM item 128 for the sensor DSP), 0110 adds kernel 0244 (telephoto phase
+  detection data in the full mode), 0111 libcamera 0017 with the tuning (phase detection
+  autofocus on the ultra wide and telephoto cameras).
   Package numbers 0050, 0051, 0053, 0062–0065 and 0070–0074 and kernel numbers 0105–0113,
   0151 and 0164 are unused.
 - `modem/` – setup script and small services for the SDX55 modem and GPS.
@@ -277,7 +280,8 @@ kernel package, so a new one has to be made on top of the last one; package numb
   statistics for every second frame (0009), an autofocus that climbs from the current
   lens position (0010), a white balance on nearly grey pixels (0011), a `minGain`
   tuning value for the AWB (0012) and the phase detection autofocus of the main camera
-  (0013–0015), also for its preview (0016). The IMX471
+  (0013–0015), also for its preview (0016), and on the ultra wide and telephoto cameras
+  (0017). The IMX471
   helper is upstream since v0.8.0. The autofocus and image tuning is in the sensor files of
   pmaports patches 0034, 0055, 0066, 0068 and 0082.
 - `system/` – small files the image adds: the `ois-gyro` service, which keeps the

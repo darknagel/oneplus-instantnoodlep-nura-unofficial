@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Timo <1788603+darknagel@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 22:49:03 +0100
+Subject: [PATCH] pipeline: simple: Phase detection data of the IMX586 and
+ S5K3M5
+
+The ultra wide IMX586 sends its phase detection pixels in the 4000x3000
+mode as a 992x1488 stream on virtual channel 0, data type 0x34, with the
+left and right pixels in alternating columns on every line. The
+telephoto S5K3M5 sends them as a 520x768 stream on virtual channel 1,
+data type 0x30, in its full mode (520x592 in the 2104x1184 mode), in
+blocks of eight lines with the left pixels on lines 0, 3, 5 and 6 and the
+right ones on lines 1, 2, 4 and 7.
+
+Describe per sensor which RDI after the one of the image carries the
+stream, the modes that send it and the pixel layout, and measure the
+phase along the matching lines or columns.
+---
+ src/libcamera/pipeline/simple/simple.cpp | 159 ++++++++++++++++-------
+ 1 file changed, 115 insertions(+), 44 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 922200c..09370ed 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -274,66 +274,133 @@ static const SimplePipelineInfo supportedDevices[] = {
+ };
+ 
+ /*
+- * Sensors that send phase detection data as a second CSI-2 stream in the mode
+- * of the given size. The CSID passes that stream to the RDI after the one of
+- * the image (qcom_camss module parameters rdi_vc and rdi_dt). The data is an
+- * image of half the resolution. Its even lines hold the right and left phase
+- * detection pixels in alternating columns; the odd lines hold another pixel
+- * pair, which does not give a horizontal phase and is not used.
++ * Sensors that send phase detection data as a second CSI-2 stream in the
++ * modes of the given sizes. The CSID passes that stream to the RDI the given
++ * number after the one of the image (qcom_camss module parameters rdi_vc and
++ * rdi_dt). The layout tells where the left and right pixels are:
++ *
++ * - EvenLinesAlternatingColumns (IMX689): the even lines hold the left and
++ *   right pixels in alternating columns; the odd lines hold another pixel
++ *   pair, which does not give a horizontal phase and is not used.
++ * - AlternatingColumns (IMX586): every line holds the left and right pixels
++ *   in alternating columns.
++ * - LinePairs8 (S5K3M5): blocks of eight lines, each line holds pixels of one
++ *   side; the lines 0, 3, 5 and 6 are left and 1, 2, 4 and 7 right, each
++ *   pair (0, 1), (3, 2), (5, 4), (6, 7) at the same columns.
+  */
+-struct PdafSensorInfo {
+-	const char *model;
++enum class PdLayout {
++	EvenLinesAlternatingColumns,
++	AlternatingColumns,
++	LinePairs8,
++};
++
++struct PdafMode {
+ 	Size sensorSize;
+ 	Size pdSize;
+ };
+ 
++struct PdafSensorInfo {
++	const char *model;
++	unsigned int rdi;
++	PdLayout layout;
++	std::array<PdafMode, 2> modes;
++
++	const PdafMode *mode(const Size &sensorSize) const
++	{
++		for (const PdafMode &m : modes) {
++			if (!m.sensorSize.isNull() && m.sensorSize == sensorSize)
++				return &m;
++		}
++		return nullptr;
++	}
++};
++
+ const PdafSensorInfo pdafSensors[] = {
+-	{ "imx689", { 4000, 3000 }, { 2000, 1500 } },
++	{ "imx689", 1, PdLayout::EvenLinesAlternatingColumns,
++	  { { { { 4000, 3000 }, { 2000, 1500 } } } } },
++	{ "imx586", 2, PdLayout::AlternatingColumns,
++	  { { { { 4000, 3000 }, { 992, 1488 } } } } },
++	{ "s5k3m5", 1, PdLayout::LinePairs8,
++	  { { { { 4208, 3120 }, { 520, 768 } },
++	      { { 2104, 1184 }, { 520, 592 } } } } },
+ };
+ 
+ /* Largest shift between the left and right pixels that is searched for */
+ constexpr int kPdMaxShift = 12;
+ 
++/* Unpack w pixels from column x0 (a multiple of 4) of a packed 10-bit line. */
++void unpackLine(const uint8_t *line, unsigned int x0, unsigned int w, float *out)
++{
++	const uint8_t *p = line + x0 / 4 * 5;
++
++	for (unsigned int i = 0; i < w / 4; i++, p += 5) {
++		for (unsigned int j = 0; j < 4; j++)
++			out[i * 4 + j] = static_cast<float>((p[j] << 2) |
++							    ((p[4] >> (2 * j)) & 3));
++	}
++}
++
+ /*
+- * Measure the shift between the two phase detection pixels of the even
+- * lines (even and odd columns) in the centre half of the width of a frame in
+- * packed 10-bit format, over its whole height like the sharpness measure of
+- * the software ISP, as the maximum of their normalised cross-correlation.
+- * Returns false if the frame is too small to measure.
++ * Measure the shift between the left and right phase detection pixels in the
++ * centre half of the width of a frame in packed 10-bit format, over its whole
++ * height like the sharpness measure of the software ISP, as the maximum of
++ * their normalised cross-correlation. Returns false if the frame is too small
++ * to measure.
+  */
+ bool measurePhase(const uint8_t *data, unsigned int stride, const Size &size,
+-		  float *phase, float *confidence)
++		  PdLayout layout, float *phase, float *confidence)
+ {
+ 	constexpr int K = kPdMaxShift;
+ 	const unsigned int x0 = size.width / 4 / 4 * 4;
+ 	const unsigned int w = size.width / 2 / 4 * 4;
+-	const unsigned int n = w / 2;
++	const bool columns = layout != PdLayout::LinePairs8;
++	const unsigned int n = columns ? w / 2 : w;
+ 
+ 	if (n < 4 * K)
+ 		return false;
+ 
+-	std::vector<float> l(n), r(n);
++	std::vector<float> line(w), l(n), r(n);
+ 	std::array<double, 2 * K + 1> ab{}, bb{};
+ 	double aa = 0.0;
+ 
+-	/* Every second even line. */
+-	for (unsigned int y = 0; y < size.height; y += 4) {
+-		const uint8_t *p = data + y * stride + x0 / 4 * 5;
+-		float sumL = 0.0f, sumR = 0.0f;
++	/* Lines (or pairs of lines) to use. */
++	std::vector<std::pair<unsigned int, unsigned int>> lines;
++	switch (layout) {
++	case PdLayout::EvenLinesAlternatingColumns:
++		/* Every second even line. */
++		for (unsigned int y = 0; y < size.height; y += 4)
++			lines.emplace_back(y, y);
++		break;
++	case PdLayout::AlternatingColumns:
++		for (unsigned int y = 0; y < size.height; y += 2)
++			lines.emplace_back(y, y);
++		break;
++	case PdLayout::LinePairs8:
++		for (unsigned int y = 0; y + 8 <= size.height; y += 8) {
++			lines.emplace_back(y, y + 1);
++			lines.emplace_back(y + 3, y + 2);
++			lines.emplace_back(y + 5, y + 4);
++			lines.emplace_back(y + 6, y + 7);
++		}
++		break;
++	}
+ 
+-		for (unsigned int i = 0; i < w / 4; i++, p += 5) {
+-			for (unsigned int j = 0; j < 4; j++) {
+-				float v = static_cast<float>((p[j] << 2) |
+-							     ((p[4] >> (2 * j)) & 3));
+-				unsigned int c = i * 4 + j;
+-				if (c & 1) {
+-					r[c / 2] = v;
+-					sumR += v;
+-				} else {
+-					l[c / 2] = v;
+-					sumL += v;
+-				}
++	for (const auto &[yl, yr] : lines) {
++		if (columns) {
++			unpackLine(data + yl * stride, x0, w, line.data());
++			for (unsigned int c = 0; c < n; c++) {
++				l[c] = line[2 * c];
++				r[c] = line[2 * c + 1];
+ 			}
++		} else {
++			unpackLine(data + yl * stride, x0, w, l.data());
++			unpackLine(data + yr * stride, x0, w, r.data());
++		}
++
++		float sumL = 0.0f, sumR = 0.0f;
++		for (unsigned int c = 0; c < n; c++) {
++			sumL += l[c];
++			sumR += r[c];
+ 		}
+ 
+ 		const float meanL = sumL / n, meanR = sumR / n;
+@@ -483,6 +550,7 @@ public:
+ 	/* The phase detection stream of the sensor, if it has one */
+ 	struct Pdaf {
+ 		const PdafSensorInfo *info = nullptr;
++		Size pdSize;
+ 		const MediaPad *pad = nullptr;
+ 		MediaLink *link = nullptr;
+ 		V4L2Subdevice *csid = nullptr;
+@@ -1233,13 +1301,13 @@ void SimpleCameraData::initPdaf()
+ 		    e.entity->name().rfind("msm_csid", 0) != 0)
+ 			continue;
+ 
+-		const MediaPad *pad = e.entity->getPadByIndex(e.source->index() + 1);
++		const MediaPad *pad = e.entity->getPadByIndex(e.source->index() + info->rdi);
+ 		if (!pad)
+ 			break;
+ 
+-		/* The RDI after the one of the image, on the same VFE. */
++		/* The RDI info->rdi after the one of the image, on the same VFE. */
+ 		std::string name = e.sourceLink->sink()->entity()->name();
+-		name.back() = static_cast<char>(name.back() + 1);
++		name.back() = static_cast<char>(name.back() + info->rdi);
+ 
+ 		for (MediaLink *link : pad->links()) {
+ 			MediaEntity *line = link->sink()->entity();
+@@ -1282,16 +1350,18 @@ void SimpleCameraData::configurePdaf(const V4L2SubdeviceFormat &sensorFormat,
+ {
+ 	pdaf_.active = false;
+ 
+-	if (!pdaf_.info || sensorFormat.size != pdaf_.info->sensorSize)
++	const PdafMode *mode = pdaf_.info ? pdaf_.info->mode(sensorFormat.size) : nullptr;
++	if (!mode)
+ 		return;
++	pdaf_.pdSize = mode->pdSize;
+ 
+ 	V4L2SubdeviceFormat format{};
+ 	format.code = sensorFormat.code;
+-	format.size = pdaf_.info->pdSize;
++	format.size = pdaf_.pdSize;
+ 
+ 	V4L2DeviceFormat videoFormat;
+ 	videoFormat.fourcc = fourcc;
+-	videoFormat.size = pdaf_.info->pdSize;
++	videoFormat.size = pdaf_.pdSize;
+ 
+ 	int ret = pdaf_.link->setEnabled(true);
+ 	if (!ret)
+@@ -1302,7 +1372,7 @@ void SimpleCameraData::configurePdaf(const V4L2SubdeviceFormat &sensorFormat,
+ 		ret = pdaf_.video->setFormat(&videoFormat);
+ 
+ 	if (ret || videoFormat.fourcc != fourcc ||
+-	    videoFormat.size != pdaf_.info->pdSize) {
++	    videoFormat.size != pdaf_.pdSize) {
+ 		LOG(SimplePipeline, Warning)
+ 			<< "Unable to configure the phase detection stream";
+ 		pdaf_.link->setEnabled(false);
+@@ -1371,7 +1441,8 @@ void SimpleCameraData::pdafBufferReady(FrameBuffer *buffer)
+ 	    it != pdaf_.maps.end()) {
+ 		float phase, confidence;
+ 		if (measurePhase(it->second->planes()[0].data(), pdaf_.stride,
+-				 pdaf_.info->pdSize, &phase, &confidence))
++				 pdaf_.pdSize, pdaf_.info->layout, &phase,
++				 &confidence))
+ 			swIsp_->setPhase(phase, confidence, metadata.sequence);
+ 	}
+ 
+@@ -1590,15 +1661,15 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 
+ 	/*
+ 	 * The phase detection data of the sensor makes the autofocus much
+-	 * faster, but the sensor sends it only in one mode. Prefer that mode
++	 * faster, but the sensor sends it only in some modes. Prefer those modes
+ 	 * for processed streams, unless LIBCAMERA_SIMPLE_PDAF is set to 0.
+ 	 */
+ 	const char *pdafEnv = utils::secure_getenv("LIBCAMERA_SIMPLE_PDAF");
+ 	const PdafSensorInfo *pdafInfo = data_->pdaf_.info;
+ 	if (pdafInfo && rawCount == 0 && (!pdafEnv || strcmp(pdafEnv, "0")) &&
+-	    pipeConfig_->sensorSize != pdafInfo->sensorSize) {
++	    !pdafInfo->mode(pipeConfig_->sensorSize)) {
+ 		for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
+-			if (pipeConfig->sensorSize != pdafInfo->sensorSize ||
++			if (!pdafInfo->mode(pipeConfig->sensorSize) ||
+ 			    pipeConfig->captureFormat != pipeConfig_->captureFormat ||
+ 			    pipeConfig->outputSizes.max.width < maxProcessedStreamSize.width ||
+ 			    pipeConfig->outputSizes.max.height < maxProcessedStreamSize.height)

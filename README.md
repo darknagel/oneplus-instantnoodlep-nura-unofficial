@@ -31,7 +31,7 @@ Not working or limited:
 |---|---|
 | Fingerprint reader | works with `fprintd`; in Plasma Mobile also screen unlock and setup in the settings (`goodix-fp-overlay`); not in Phosh, no login with a finger |
 | Fast charging (Warp) and wireless charging | not done; charging is 5 V, up to 2 A into the battery |
-| Camera autofocus | phase detection on the main camera only, the other cameras use contrast |
+| Camera autofocus | phase detection on the main, ultra wide and telephoto cameras; on the telephoto only in good light, otherwise contrast |
 | NFC | reading tags only; writing and card emulation are untested |
 | Charging | the phone does not sleep while charging, see [`docs/charging.md`](docs/charging.md) |
 | External display | sound over the monitor breaks after system sleep, see [`docs/displayport.md`](docs/displayport.md) |
@@ -290,8 +290,10 @@ For the compass and sensor setup on old images see [`docs/sensors.md`](docs/sens
   automatic only (no colour temperature curve from the stock tuning yet). The main camera
   runs at 4000×3000 and 30 fps, also for the preview, because only that mode has its phase
   detection pixels; it focuses in about 0.5–1 second (`LIBCAMERA_SIMPLE_PDAF=0` gives a
-  60 fps preview with the slower contrast autofocus). The ultrawide previews at 2000×1500
-  and 60 fps; its autofocus takes about 1 second.
+  60 fps preview with the slower contrast autofocus). The ultrawide likewise runs at
+  4000×3000 and 30 fps for its phase detection and focuses in about 1 second; the
+  telephoto sends phase detection data in all its modes, but uses it only when the
+  signal is clean (good light), otherwise its contrast autofocus (about 0.5 seconds).
 - The phone does not sleep while the battery is charging, like on Android: see
   [`docs/charging.md`](docs/charging.md).
 - Under Plasma Mobile the keyboard did not always open in the SIM PIN popup. Enter the PIN in

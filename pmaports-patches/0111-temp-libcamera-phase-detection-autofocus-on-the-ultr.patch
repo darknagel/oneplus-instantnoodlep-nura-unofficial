@@ -1,0 +1,372 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Timo <darknagel@proton.me>
+Date: Sun, 29 Nov 2026 22:55:14 +0100
+Subject: [PATCH 111/111] temp/libcamera: phase detection autofocus on the
+ ultra wide and telephoto cameras
+
+Patch 0019 reads the phase detection data of the IMX586 (ultra wide) and
+the S5K3M5 (telephoto), with their own pixel layouts and CSI-2 streams.
+Tuning: pdGain 1800 for the IMX586, -410 for the S5K3M5, measured with a
+focus sweep.
+---
+ ...Phase-detection-data-of-the-IMX586-a.patch | 277 ++++++++++++++++++
+ temp/libcamera/APKBUILD                       |   8 +-
+ temp/libcamera/imx586.yaml                    |   7 +
+ temp/libcamera/s5k3m5.yaml                    |   7 +
+ 4 files changed, 296 insertions(+), 3 deletions(-)
+ create mode 100644 temp/libcamera/0019-pipeline-simple-Phase-detection-data-of-the-IMX586-a.patch
+
+diff --git a/temp/libcamera/0019-pipeline-simple-Phase-detection-data-of-the-IMX586-a.patch b/temp/libcamera/0019-pipeline-simple-Phase-detection-data-of-the-IMX586-a.patch
+new file mode 100644
+index 0000000000..16ef161111
+--- /dev/null
++++ b/temp/libcamera/0019-pipeline-simple-Phase-detection-data-of-the-IMX586-a.patch
+@@ -0,0 +1,277 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Timo <1788603+darknagel@users.noreply.github.com>
++Date: Sun, 29 Nov 2026 22:49:03 +0100
++Subject: [PATCH] pipeline: simple: Phase detection data of the IMX586 and
++ S5K3M5
++
++The ultra wide IMX586 sends its phase detection pixels in the 4000x3000
++mode as a 992x1488 stream on virtual channel 0, data type 0x34, with the
++left and right pixels in alternating columns on every line. The
++telephoto S5K3M5 sends them as a 520x768 stream on virtual channel 1,
++data type 0x30, in its full mode (520x592 in the 2104x1184 mode), in
++blocks of eight lines with the left pixels on lines 0, 3, 5 and 6 and the
++right ones on lines 1, 2, 4 and 7.
++
++Describe per sensor which RDI after the one of the image carries the
++stream, the modes that send it and the pixel layout, and measure the
++phase along the matching lines or columns.
++---
++ src/libcamera/pipeline/simple/simple.cpp | 159 ++++++++++++++++-------
++ 1 file changed, 115 insertions(+), 44 deletions(-)
++
++diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
++index 922200c..09370ed 100644
++--- a/src/libcamera/pipeline/simple/simple.cpp
+++++ b/src/libcamera/pipeline/simple/simple.cpp
++@@ -274,66 +274,133 @@ static const SimplePipelineInfo supportedDevices[] = {
++ };
++ 
++ /*
++- * Sensors that send phase detection data as a second CSI-2 stream in the mode
++- * of the given size. The CSID passes that stream to the RDI after the one of
++- * the image (qcom_camss module parameters rdi_vc and rdi_dt). The data is an
++- * image of half the resolution. Its even lines hold the right and left phase
++- * detection pixels in alternating columns; the odd lines hold another pixel
++- * pair, which does not give a horizontal phase and is not used.
+++ * Sensors that send phase detection data as a second CSI-2 stream in the
+++ * modes of the given sizes. The CSID passes that stream to the RDI the given
+++ * number after the one of the image (qcom_camss module parameters rdi_vc and
+++ * rdi_dt). The layout tells where the left and right pixels are:
+++ *
+++ * - EvenLinesAlternatingColumns (IMX689): the even lines hold the left and
+++ *   right pixels in alternating columns; the odd lines hold another pixel
+++ *   pair, which does not give a horizontal phase and is not used.
+++ * - AlternatingColumns (IMX586): every line holds the left and right pixels
+++ *   in alternating columns.
+++ * - LinePairs8 (S5K3M5): blocks of eight lines, each line holds pixels of one
+++ *   side; the lines 0, 3, 5 and 6 are left and 1, 2, 4 and 7 right, each
+++ *   pair (0, 1), (3, 2), (5, 4), (6, 7) at the same columns.
++  */
++-struct PdafSensorInfo {
++-	const char *model;
+++enum class PdLayout {
+++	EvenLinesAlternatingColumns,
+++	AlternatingColumns,
+++	LinePairs8,
+++};
+++
+++struct PdafMode {
++ 	Size sensorSize;
++ 	Size pdSize;
++ };
++ 
+++struct PdafSensorInfo {
+++	const char *model;
+++	unsigned int rdi;
+++	PdLayout layout;
+++	std::array<PdafMode, 2> modes;
+++
+++	const PdafMode *mode(const Size &sensorSize) const
+++	{
+++		for (const PdafMode &m : modes) {
+++			if (!m.sensorSize.isNull() && m.sensorSize == sensorSize)
+++				return &m;
+++		}
+++		return nullptr;
+++	}
+++};
+++
++ const PdafSensorInfo pdafSensors[] = {
++-	{ "imx689", { 4000, 3000 }, { 2000, 1500 } },
+++	{ "imx689", 1, PdLayout::EvenLinesAlternatingColumns,
+++	  { { { { 4000, 3000 }, { 2000, 1500 } } } } },
+++	{ "imx586", 2, PdLayout::AlternatingColumns,
+++	  { { { { 4000, 3000 }, { 992, 1488 } } } } },
+++	{ "s5k3m5", 1, PdLayout::LinePairs8,
+++	  { { { { 4208, 3120 }, { 520, 768 } },
+++	      { { 2104, 1184 }, { 520, 592 } } } } },
++ };
++ 
++ /* Largest shift between the left and right pixels that is searched for */
++ constexpr int kPdMaxShift = 12;
++ 
+++/* Unpack w pixels from column x0 (a multiple of 4) of a packed 10-bit line. */
+++void unpackLine(const uint8_t *line, unsigned int x0, unsigned int w, float *out)
+++{
+++	const uint8_t *p = line + x0 / 4 * 5;
+++
+++	for (unsigned int i = 0; i < w / 4; i++, p += 5) {
+++		for (unsigned int j = 0; j < 4; j++)
+++			out[i * 4 + j] = static_cast<float>((p[j] << 2) |
+++							    ((p[4] >> (2 * j)) & 3));
+++	}
+++}
+++
++ /*
++- * Measure the shift between the two phase detection pixels of the even
++- * lines (even and odd columns) in the centre half of the width of a frame in
++- * packed 10-bit format, over its whole height like the sharpness measure of
++- * the software ISP, as the maximum of their normalised cross-correlation.
++- * Returns false if the frame is too small to measure.
+++ * Measure the shift between the left and right phase detection pixels in the
+++ * centre half of the width of a frame in packed 10-bit format, over its whole
+++ * height like the sharpness measure of the software ISP, as the maximum of
+++ * their normalised cross-correlation. Returns false if the frame is too small
+++ * to measure.
++  */
++ bool measurePhase(const uint8_t *data, unsigned int stride, const Size &size,
++-		  float *phase, float *confidence)
+++		  PdLayout layout, float *phase, float *confidence)
++ {
++ 	constexpr int K = kPdMaxShift;
++ 	const unsigned int x0 = size.width / 4 / 4 * 4;
++ 	const unsigned int w = size.width / 2 / 4 * 4;
++-	const unsigned int n = w / 2;
+++	const bool columns = layout != PdLayout::LinePairs8;
+++	const unsigned int n = columns ? w / 2 : w;
++ 
++ 	if (n < 4 * K)
++ 		return false;
++ 
++-	std::vector<float> l(n), r(n);
+++	std::vector<float> line(w), l(n), r(n);
++ 	std::array<double, 2 * K + 1> ab{}, bb{};
++ 	double aa = 0.0;
++ 
++-	/* Every second even line. */
++-	for (unsigned int y = 0; y < size.height; y += 4) {
++-		const uint8_t *p = data + y * stride + x0 / 4 * 5;
++-		float sumL = 0.0f, sumR = 0.0f;
+++	/* Lines (or pairs of lines) to use. */
+++	std::vector<std::pair<unsigned int, unsigned int>> lines;
+++	switch (layout) {
+++	case PdLayout::EvenLinesAlternatingColumns:
+++		/* Every second even line. */
+++		for (unsigned int y = 0; y < size.height; y += 4)
+++			lines.emplace_back(y, y);
+++		break;
+++	case PdLayout::AlternatingColumns:
+++		for (unsigned int y = 0; y < size.height; y += 2)
+++			lines.emplace_back(y, y);
+++		break;
+++	case PdLayout::LinePairs8:
+++		for (unsigned int y = 0; y + 8 <= size.height; y += 8) {
+++			lines.emplace_back(y, y + 1);
+++			lines.emplace_back(y + 3, y + 2);
+++			lines.emplace_back(y + 5, y + 4);
+++			lines.emplace_back(y + 6, y + 7);
+++		}
+++		break;
+++	}
++ 
++-		for (unsigned int i = 0; i < w / 4; i++, p += 5) {
++-			for (unsigned int j = 0; j < 4; j++) {
++-				float v = static_cast<float>((p[j] << 2) |
++-							     ((p[4] >> (2 * j)) & 3));
++-				unsigned int c = i * 4 + j;
++-				if (c & 1) {
++-					r[c / 2] = v;
++-					sumR += v;
++-				} else {
++-					l[c / 2] = v;
++-					sumL += v;
++-				}
+++	for (const auto &[yl, yr] : lines) {
+++		if (columns) {
+++			unpackLine(data + yl * stride, x0, w, line.data());
+++			for (unsigned int c = 0; c < n; c++) {
+++				l[c] = line[2 * c];
+++				r[c] = line[2 * c + 1];
++ 			}
+++		} else {
+++			unpackLine(data + yl * stride, x0, w, l.data());
+++			unpackLine(data + yr * stride, x0, w, r.data());
+++		}
+++
+++		float sumL = 0.0f, sumR = 0.0f;
+++		for (unsigned int c = 0; c < n; c++) {
+++			sumL += l[c];
+++			sumR += r[c];
++ 		}
++ 
++ 		const float meanL = sumL / n, meanR = sumR / n;
++@@ -483,6 +550,7 @@ public:
++ 	/* The phase detection stream of the sensor, if it has one */
++ 	struct Pdaf {
++ 		const PdafSensorInfo *info = nullptr;
+++		Size pdSize;
++ 		const MediaPad *pad = nullptr;
++ 		MediaLink *link = nullptr;
++ 		V4L2Subdevice *csid = nullptr;
++@@ -1233,13 +1301,13 @@ void SimpleCameraData::initPdaf()
++ 		    e.entity->name().rfind("msm_csid", 0) != 0)
++ 			continue;
++ 
++-		const MediaPad *pad = e.entity->getPadByIndex(e.source->index() + 1);
+++		const MediaPad *pad = e.entity->getPadByIndex(e.source->index() + info->rdi);
++ 		if (!pad)
++ 			break;
++ 
++-		/* The RDI after the one of the image, on the same VFE. */
+++		/* The RDI info->rdi after the one of the image, on the same VFE. */
++ 		std::string name = e.sourceLink->sink()->entity()->name();
++-		name.back() = static_cast<char>(name.back() + 1);
+++		name.back() = static_cast<char>(name.back() + info->rdi);
++ 
++ 		for (MediaLink *link : pad->links()) {
++ 			MediaEntity *line = link->sink()->entity();
++@@ -1282,16 +1350,18 @@ void SimpleCameraData::configurePdaf(const V4L2SubdeviceFormat &sensorFormat,
++ {
++ 	pdaf_.active = false;
++ 
++-	if (!pdaf_.info || sensorFormat.size != pdaf_.info->sensorSize)
+++	const PdafMode *mode = pdaf_.info ? pdaf_.info->mode(sensorFormat.size) : nullptr;
+++	if (!mode)
++ 		return;
+++	pdaf_.pdSize = mode->pdSize;
++ 
++ 	V4L2SubdeviceFormat format{};
++ 	format.code = sensorFormat.code;
++-	format.size = pdaf_.info->pdSize;
+++	format.size = pdaf_.pdSize;
++ 
++ 	V4L2DeviceFormat videoFormat;
++ 	videoFormat.fourcc = fourcc;
++-	videoFormat.size = pdaf_.info->pdSize;
+++	videoFormat.size = pdaf_.pdSize;
++ 
++ 	int ret = pdaf_.link->setEnabled(true);
++ 	if (!ret)
++@@ -1302,7 +1372,7 @@ void SimpleCameraData::configurePdaf(const V4L2SubdeviceFormat &sensorFormat,
++ 		ret = pdaf_.video->setFormat(&videoFormat);
++ 
++ 	if (ret || videoFormat.fourcc != fourcc ||
++-	    videoFormat.size != pdaf_.info->pdSize) {
+++	    videoFormat.size != pdaf_.pdSize) {
++ 		LOG(SimplePipeline, Warning)
++ 			<< "Unable to configure the phase detection stream";
++ 		pdaf_.link->setEnabled(false);
++@@ -1371,7 +1441,8 @@ void SimpleCameraData::pdafBufferReady(FrameBuffer *buffer)
++ 	    it != pdaf_.maps.end()) {
++ 		float phase, confidence;
++ 		if (measurePhase(it->second->planes()[0].data(), pdaf_.stride,
++-				 pdaf_.info->pdSize, &phase, &confidence))
+++				 pdaf_.pdSize, pdaf_.info->layout, &phase,
+++				 &confidence))
++ 			swIsp_->setPhase(phase, confidence, metadata.sequence);
++ 	}
++ 
++@@ -1590,15 +1661,15 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
++ 
++ 	/*
++ 	 * The phase detection data of the sensor makes the autofocus much
++-	 * faster, but the sensor sends it only in one mode. Prefer that mode
+++	 * faster, but the sensor sends it only in some modes. Prefer those modes
++ 	 * for processed streams, unless LIBCAMERA_SIMPLE_PDAF is set to 0.
++ 	 */
++ 	const char *pdafEnv = utils::secure_getenv("LIBCAMERA_SIMPLE_PDAF");
++ 	const PdafSensorInfo *pdafInfo = data_->pdaf_.info;
++ 	if (pdafInfo && rawCount == 0 && (!pdafEnv || strcmp(pdafEnv, "0")) &&
++-	    pipeConfig_->sensorSize != pdafInfo->sensorSize) {
+++	    !pdafInfo->mode(pipeConfig_->sensorSize)) {
++ 		for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
++-			if (pipeConfig->sensorSize != pdafInfo->sensorSize ||
+++			if (!pdafInfo->mode(pipeConfig->sensorSize) ||
++ 			    pipeConfig->captureFormat != pipeConfig_->captureFormat ||
++ 			    pipeConfig->outputSizes.max.width < maxProcessedStreamSize.width ||
++ 			    pipeConfig->outputSizes.max.height < maxProcessedStreamSize.height)
+diff --git a/temp/libcamera/APKBUILD b/temp/libcamera/APKBUILD
+index 78919a0a60..ee82c0d14a 100644
+--- a/temp/libcamera/APKBUILD
++++ b/temp/libcamera/APKBUILD
+@@ -5,7 +5,7 @@ maintainer="Robert Mader <robert.mader@collabora.com>"
+ pkgname=libcamera
+ _pkgver=0.8.0
+ pkgver=9999$_pkgver
+-pkgrel=20
++pkgrel=21
+ pkgdesc="Linux camera framework"
+ url="https://libcamera.org/"
+ arch="all"
+@@ -84,6 +84,7 @@ source="https://gitlab.freedesktop.org/camera/libcamera/-/archive/v$_pkgver/libc
+ 	0016-pipeline-simple-Capture-the-phase-detection-stream-o.patch
+ 	0017-ipa-softisp-af-Jump-to-focus-with-phase-detection.patch
+ 	0018-pipeline-simple-Prefer-the-sensor-mode-with-phase-de.patch
++	0019-pipeline-simple-Phase-detection-data-of-the-IMX586-a.patch
+ 	qcam.desktop
+ 	$_tuning_files
+ 	"
+@@ -208,6 +209,7 @@ e90c4a8ec40fc0b887849810910cc60972aab6445fb4cc36a3d5e5ca500221f6698852e999fa7db4
+ 842bb5c2f9a7436eb14054ec5d3ab461640177bb6e1f6edd1468aea64bcc158efed07f8ab13fffd43662f43a4f48a059fd7a0b6bc9f3f85f73dc7d4e8d40859f  0016-pipeline-simple-Capture-the-phase-detection-stream-o.patch
+ def7dfe28444f32a1ed26c34f874526ecf1fb361f20b15c188598354b6c9436f302863d62680106eb94fdb5d5994d31b3d620745af454df5e5ba18fb2a86eb4e  0017-ipa-softisp-af-Jump-to-focus-with-phase-detection.patch
+ ba02908427f4c4b5937ceed52df3b57bc453782e6af1e7717528bfb03810247eef73da8d1052fcc455623dad40e9004790f2d957f519e3be05d1b44d669997f0  0018-pipeline-simple-Prefer-the-sensor-mode-with-phase-de.patch
++20d71090c30fa1f0bbe423871b18c0bee87999bbaed369f3c8f5d3ebba9b6e25517060aad2bef9d57375196aa2dfedd1d37fa8ab28b53963d0f6922d3dff4a5a  0019-pipeline-simple-Phase-detection-data-of-the-IMX586-a.patch
+ 22167a4eceb6d1b40b0b7c45fdf116c71684f5340de7f767535cb8e160ad9d2ae0f00cb3d461f73a344520a48a4641cf46226841d78bee06bfbfd2a91337f754  qcam.desktop
+ 926933ed5aa6bc005471d8ddbbf49afaeb5034ac776c78bcba6655adc05b68be858923aac7887f8a8451a424113ed4d11c78856229a728abf031ebe747684e14  hi846.yaml
+ 4942edd551dcf51630246f71e600c17760d3574d5d45e5530d6cfeefe2c9ab1a812fbe220f8e89d92e19a499c592b2507c801ca4eb74cd15fcecb60bff5c650b  imx355.yaml
+@@ -221,7 +223,7 @@ ba02908427f4c4b5937ceed52df3b57bc453782e6af1e7717528bfb03810247eef73da8d1052fcc4
+ d59020e62520ee622282c85ce7bcdfe453c99becf48cc1005c5f8a4bb8b2511b19c89f38fb3c994e7c6a79d1f84e2ed5f5a09b4c5bdc1dc4a44b071dbccf0d44  s5kjn1.yaml
+ f786990d186998808c1374a84f18dff72d30161b92a9df0185e656506ce92858238f82526445a9eb68e0bb6884723935960b0a63f35b2f69f725494999197008  gc5035.yaml
+ 95ecfad936e19f3f24d773e7cd50bf525344433f7c60d91200016b23630b72a2070a082b5ce0b246518973787ef865ab96cf424ddf3228ebdefb89bba2b59b58  imx471.yaml
+-b7db28082483c8a53407244d663f1400df40a738f6af309814b05ff1c5898d930681280d5c5c196ba25a8190dbf63b4d1f54aa16be2482ff6a86c517fb3274db  imx586.yaml
++a06de8f7ffe2eeb345b1c72a8ad6c9f2b08292a5db91a638b95e7dac2e3d68665c87d79e31d55029330561732d8b8871f20f0a3a79654b75a48266b500b0ef95  imx586.yaml
+ ce47e926d7b428e708ec211775235e6a155a7d22eaf68d106b6fa129674d73f756fa204b2c500a5419f0613a3ba01511b47fd0ffc2fd525aead54a39c98df409  imx689.yaml
+-2997e3b4811b98d9f130605e41bcc22af07168e821777b57e9f28d7d5c5d3ae7e208862addb800ef3dc4d40da4a473419b739d09b68ecfd9feb63dc09a854b9f  s5k3m5.yaml
++598f2885144ae613e531e6a20edc3c4646df55ab4875a01871c0e03090ae0c086c117cde596a69d026c63f1fd6080ce151180f488933e38c90f03fc4c0ddc865  s5k3m5.yaml
+ "
+diff --git a/temp/libcamera/imx586.yaml b/temp/libcamera/imx586.yaml
+index c6d3afe3cf..e0fc604010 100755
+--- a/temp/libcamera/imx586.yaml
++++ b/temp/libcamera/imx586.yaml
+@@ -221,4 +221,11 @@ algorithms:
+       minPeak: 1.5
+       changeThreshold: 0.25
+       changeCount: 6
++      pdGain: 1800
++      pdMinConfidence: 0.4
++      pdMinSharpness: 0.001
++      pdTolerance: 0.25
++      pdMaxSteps: 3
++      pdFrames: 2
++      pdRescan: 1.0
+ ...
+diff --git a/temp/libcamera/s5k3m5.yaml b/temp/libcamera/s5k3m5.yaml
+index 9c39bd24d1..975cf10f34 100755
+--- a/temp/libcamera/s5k3m5.yaml
++++ b/temp/libcamera/s5k3m5.yaml
+@@ -221,4 +221,11 @@ algorithms:
+       minPeak: 1.5
+       changeThreshold: 0.25
+       changeCount: 6
++      pdGain: -410
++      pdMinConfidence: 0.4
++      pdMinSharpness: 0.0005
++      pdTolerance: 0.25
++      pdMaxSteps: 3
++      pdFrames: 2
++      pdRescan: 1.0
+ ...

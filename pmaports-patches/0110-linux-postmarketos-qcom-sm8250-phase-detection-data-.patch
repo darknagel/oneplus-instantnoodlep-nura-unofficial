@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Timo <darknagel@proton.me>
+Date: Sun, 29 Nov 2026 22:55:11 +0100
+Subject: [PATCH 110/111] linux-postmarketos-qcom-sm8250: phase detection data
+ of the telephoto camera
+
+Kernel 0244: the S5K3M5 now sends its phase detection pixels in the full
+resolution mode as well, as with the vendor setting.
+---
+ ...-send-the-phase-detection-data-in-th.patch | 30 +++++++++++++++++++
+ .../linux-postmarketos-qcom-sm8250/APKBUILD   |  4 ++-
+ 2 files changed, 33 insertions(+), 1 deletion(-)
+ create mode 100644 device/testing/linux-postmarketos-qcom-sm8250/0244-media-i2c-s5k3m5-send-the-phase-detection-data-in-th.patch
+
+diff --git a/device/testing/linux-postmarketos-qcom-sm8250/0244-media-i2c-s5k3m5-send-the-phase-detection-data-in-th.patch b/device/testing/linux-postmarketos-qcom-sm8250/0244-media-i2c-s5k3m5-send-the-phase-detection-data-in-th.patch
+new file mode 100644
+index 0000000000..3105dcdd08
+--- /dev/null
++++ b/device/testing/linux-postmarketos-qcom-sm8250/0244-media-i2c-s5k3m5-send-the-phase-detection-data-in-th.patch
+@@ -0,0 +1,30 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Timo <1788603+darknagel@users.noreply.github.com>
++Date: Sun, 29 Nov 2026 22:47:36 +0100
++Subject: [PATCH] media: i2c: s5k3m5: send the phase detection data in the full
++ mode
++
++The phase detection pixels go out as a second CSI-2 stream (virtual
++channel 1, data type 0x30, 520x768) when PDAF output is switched on in
++0x0d00/0x0d02. The binned mode does that like the vendor setting, the
++full resolution mode had it off. Switch it on there as well, as the
++vendor setting of the OnePlus 8 Pro does.
++---
++ drivers/media/i2c/s5k3m5.c | 4 ++--
++ 1 file changed, 2 insertions(+), 2 deletions(-)
++
++diff --git a/drivers/media/i2c/s5k3m5.c b/drivers/media/i2c/s5k3m5.c
++index ebe200e4bb..c2db4431d8 100644
++--- a/drivers/media/i2c/s5k3m5.c
+++++ b/drivers/media/i2c/s5k3m5.c
++@@ -613,8 +613,8 @@ static const struct cci_reg_sequence s5k3m5_4208x3120_30fps_mode[] = {
++ 	{ CCI_REG16(0x021e), 0x0000 },
++ 	{ CCI_REG16(0x0202), 0x0100 },
++ 	{ CCI_REG16(0x0204), 0x0020 },
++-	{ CCI_REG16(0x0d00), 0x0100 },
++-	{ CCI_REG16(0x0d02), 0x0001 },
+++	{ CCI_REG16(0x0d00), 0x0101 },
+++	{ CCI_REG16(0x0d02), 0x0101 },
++ 	{ CCI_REG16(0x0114), 0x0301 },
++ 	{ CCI_REG16(0x0d06), 0x0208 },
++ 	{ CCI_REG16(0x0d08), 0x0300 },
+diff --git a/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD b/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD
+index d5576c30a4..fdbcae60e6 100644
+--- a/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD
++++ b/device/testing/linux-postmarketos-qcom-sm8250/APKBUILD
+@@ -5,7 +5,7 @@ maintainer="Jianhua Lu <lujianhua000@gmail.com>"
+ _flavor="postmarketos-qcom-sm8250"
+ pkgname=linux-$_flavor
+ pkgver=7.2.0_git20261010
+-pkgrel=112
++pkgrel=113
+ pkgdesc="Mainline kernel fork for SM8250"
+ arch="aarch64"
+ _carch="arm64"
+@@ -271,6 +271,7 @@ source="
+ 	0241-ASoC-qcom-q6core-register-custom-topologies-from-a-f.patch
+ 	0242-ASoC-qcom-q6cvp-CVD-2.2-vocproc-setup-and-calibratio.patch
+ 	0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch
++	0244-media-i2c-s5k3m5-send-the-phase-detection-data-in-th.patch
+ "
+ builddir="$srcdir/linux-$_tag"
+ 
+@@ -549,4 +550,5 @@ ffe99374cf54d4563fd0a8ebbd3c1baeb6fd6d80cfcdc84bb8bb2d50b4c3bef4a5e67e5ba9c7872c
+ 78ac3b44995c1250edd7b65a5513e1d4d76100a989ae06557e7d0bde87406dcbf449bf6b53d436c01800f52028ee2dd1ed4d696033ad47531a47823f98b34333  0241-ASoC-qcom-q6core-register-custom-topologies-from-a-f.patch
+ 0e9398ec73075f9d9372b71df7422e9dc25755d68e3f2a1ae943a264a6dd5cff41736877a3454c5ff9c321160c412f267a375d6240b407de7726c2ac2f6695ae  0242-ASoC-qcom-q6cvp-CVD-2.2-vocproc-setup-and-calibratio.patch
+ cf05f0e921e37633837dfed6aa7abe70c949192a0a169b44bdb90eceffe190f2d8fe7ef9c91e5976617939685bbccd06d083108737fecd606ce7d0fbf69a603f  0243-soc-qcom-oneplus-sensor-devinfo-create-the-sensor-fe.patch
++d2a7c94f69f6bd44bff57358c017783085cb2b1390f49c574866ab47386d5c059e52e6f3d13d48829537d2f049b83cb8a77dec97d6fe51eb07b2c74d80af2009  0244-media-i2c-s5k3m5-send-the-phase-detection-data-in-th.patch
+ "
